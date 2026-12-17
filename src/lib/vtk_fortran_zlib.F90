@@ -123,44 +123,62 @@ contains
   integer(I8P)                                     :: i          !< Counter.
   integer(c_long)                                  :: bound      !< Bound of the compressed size of a block.
   integer(c_long)                                  :: dst_len    !< Compressed size of the current block.
-  integer(c_signed_char), allocatable              :: inbuf(:)   !< Uncompressed block.
-  integer(c_signed_char), allocatable              :: outbuf(:)  !< Compressed block.
-  integer(c_signed_char), allocatable              :: grown(:)   !< Grown blocks buffer.
+  integer(c_signed_char), allocatable :: outbuf(:,:)
+  integer(I8P) :: base, j, batch
+  integer(c_int) :: status
+  integer(c_int), allocatable :: errors(:)
 
-  error = 0
-  nb = (size(bytes, kind=I8P) + block_size - 1_I8P) / block_size
+  error = 1
+  if (block_size <= 0 .or. block_size > huge(0_c_long)) return
+  nb = size(bytes, kind=I8P) / block_size
   last = mod(size(bytes, kind=I8P), block_size)
+  if (last /= 0) nb = nb + 1
   allocate(header(1:3_I8P+nb))
   header(1:3) = [nb, block_size, last]
-  if (.not.is_zlib_enabled) then
-    allocate(blocks(1:0))
-    error = 1
+  if (.not.is_zlib_enabled .or. nb == 0) then
+    allocate(blocks(0))
+    if (is_zlib_enabled) error = 0
     return
   endif
   bound = zlib_compress_bound(int(block_size, c_long))
-  allocate(inbuf(1:block_size), outbuf(1:int(bound, I8P)))
-  ! the compressed data are usually smaller than the input: start from its size and grow when needed
-  allocate(blocks(1:max(int(bound, I8P), size(bytes, kind=I8P))))
+  if (bound <= 0) return
+  ! Bound temporary storage to 128 blocks (about 4 MiB for 32 KiB blocks).
+  batch = min(nb, 128_I8P)
+  allocate(outbuf(bound,batch), errors(batch))
+  allocate(blocks(int(bound,I8P)*nb))
   n_out = 0_I8P
-  do i=1_I8P, nb
-    first = (i - 1_I8P) * block_size
-    n_in = merge(last, block_size, i == nb .and. last > 0_I8P)
-    if (n_in > 0_I8P) inbuf(1:n_in) = bytes(first+1_I8P:first+n_in)
-    dst_len = bound
-    error = zlib_compress2(dst=outbuf, dst_len=dst_len, src=inbuf, src_len=int(n_in, c_long), level=level)
-    if (error /= 0) return
-    if (n_out + int(dst_len, I8P) > size(blocks, kind=I8P)) then
-      allocate(grown(1:2_I8P*size(blocks, kind=I8P) + int(dst_len, I8P)))
-      grown(1:n_out) = blocks(1:n_out)
-      call move_alloc(from=grown, to=blocks)
-    endif
-    blocks(n_out+1_I8P:n_out+int(dst_len, I8P)) = outbuf(1:int(dst_len, I8P))
-    n_out = n_out + int(dst_len, I8P)
-    header(3_I8P+i) = int(dst_len, I8P)
+  do base=1_I8P, nb, batch
+    !$omp parallel do if(nb >= 8) schedule(dynamic) private(i,first,n_in,dst_len,status)
+    do j=1_I8P, min(batch,nb-base+1)
+      i = base+j-1
+      first = (i-1)*block_size
+      n_in = merge(last, block_size, i == nb .and. last > 0)
+      dst_len = bound
+      status = zlib_compress2(dst=outbuf(:,j), dst_len=dst_len, src=bytes(first+1:first+n_in), &
+                              src_len=int(n_in,c_long), level=level)
+      errors(j) = status
+      header(3+i) = dst_len
+    enddo
+    !$omp end parallel do
+    ! Pack in input order. A failed block must never reach the file.
+    do j=1_I8P, min(batch,nb-base+1)
+      error = errors(j)
+      if (error /= 0) then
+        deallocate(blocks)
+        allocate(blocks(0))
+        return
+      endif
+      dst_len = int(header(3+base+j-1),c_long)
+      blocks(n_out+1:n_out+dst_len) = outbuf(1:dst_len,j)
+      n_out = n_out + dst_len
+    enddo
   enddo
-  allocate(grown(1:n_out))
-  grown(1:n_out) = blocks(1:n_out)
-  call move_alloc(from=grown, to=blocks)
+  block
+    integer(c_signed_char), allocatable :: packed(:)
+    allocate(packed(n_out))
+    packed(:) = blocks(1:n_out)
+    call move_alloc(packed,blocks)
+  end block
   endsubroutine zlib_compress_blocks
 
   function zlib_uncompress(dst, dst_len, src, src_len) result(ret)

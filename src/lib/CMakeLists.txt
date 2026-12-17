@@ -32,7 +32,12 @@ target_link_libraries(${LIB} PENF::PENF BeFoR64::BeFoR64 FACE::FACE StringiFor::
 
 # vtk_fortran_zlib.F90 is always compiled: without VTKFORTRAN_USE_ZLIB it only holds stubs (compression unavailable).
 option(VTKFORTRAN_USE_ZLIB "Enable VTK XML internal zlib compression of binary data (compressor='zlib', RAW-ZLIB)." OFF)
+option(VTKFORTRAN_OPENMP_ZLIB "Compress independent XML blocks with OpenMP" OFF)
 if (VTKFORTRAN_USE_ZLIB)
+  if (VTKFORTRAN_OPENMP_ZLIB)
+    find_package(OpenMP REQUIRED COMPONENTS Fortran)
+    target_link_libraries(${LIB} OpenMP::OpenMP_Fortran)
+  endif()
   if (NOT TARGET ZLIB::ZLIB)
     find_package(ZLIB REQUIRED)
   endif()
