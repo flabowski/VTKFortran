@@ -1735,15 +1735,19 @@ contains
   integer(I8P)                              :: nh        !< Bytes of the header in the file.
   integer                                   :: error     !< Compression error status.
 
+  n_written = 0_I8P
   call zlib_compress_blocks(bytes=bytes, block_size=zlib_block_size, level=zlib_level, header=header, blocks=blocks, &
                             error=error)
   if (error /= 0) then
     self%error = error
-    n_written = 0_I8P
     return
   endif
   write(unit=self%scratch, iostat=self%error) header
-  if (size(blocks, kind=I8P) > 0_I8P) write(unit=self%scratch, iostat=self%error) blocks
+  if (self%error /= 0) return
+  if (size(blocks, kind=I8P) > 0_I8P) then
+    write(unit=self%scratch, iostat=self%error) blocks
+    if (self%error /= 0) return
+  endif
   nh = size(header, kind=I8P) * merge(int(BYI8P, I8P), int(BYI4P, I8P), self%is_uint64)
   if (self%encoding == 'raw') then
     n_written = nh + size(blocks, kind=I8P)
